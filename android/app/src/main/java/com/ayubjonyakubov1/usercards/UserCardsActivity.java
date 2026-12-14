@@ -6,7 +6,7 @@ import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
 import android.widget.Toast;
-import androidx.games.activity.GameActivity;
+import com.google.androidgamesdk.GameActivity;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;

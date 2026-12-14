@@ -21,7 +21,9 @@ pub struct UserCardsApp {
 impl UserCardsApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::light());
-        eframe::get_value(cc.storage, eframe::APP_KEY).unwrap_or_default()
+        cc.storage
+            .and_then(|storage| eframe::get_value(storage, eframe::APP_KEY))
+            .unwrap_or_default()
     }
 
     fn show_form(&mut self, ui: &mut egui::Ui) {
@@ -117,22 +119,20 @@ impl UserCardsApp {
 }
 
 impl eframe::App for UserCardsApp {
-    fn ui(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.add_space(12.0);
-                    ui.heading("UserCards");
-                    ui.add_space(8.0);
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(12.0);
+                ui.heading("UserCards");
+                ui.add_space(8.0);
 
-                    if self.saved {
-                        self.show_preview(ui);
-                    } else {
-                        self.show_form(ui);
-                    }
-                });
-        });
+                if self.saved {
+                    self.show_preview(ui);
+                } else {
+                    self.show_form(ui);
+                }
+            });
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

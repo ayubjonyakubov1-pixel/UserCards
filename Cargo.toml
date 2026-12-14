@@ -4,8 +4,11 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["android-native-activity", "default_fonts", "glow", "persistence", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["android-native-activity", "default_fonts", "glow", "persistence"] }
 serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["x11"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["native-activity"] }

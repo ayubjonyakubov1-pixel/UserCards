@@ -1,7 +1,9 @@
+#[cfg(target_os = "android")]
 use android_activity::AndroidApp;
-use eframe::egui;
+#[cfg(target_os = "android")]
 use usercards::UserCardsApp;
 
+#[cfg(target_os = "android")]
 #[no_mangle]
 fn android_main(android_app: AndroidApp) {
     let options = eframe::NativeOptions {

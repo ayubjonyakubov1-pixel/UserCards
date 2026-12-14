@@ -1,5 +1,11 @@
 use eframe::egui;
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use time::{Date, Month, OffsetDateTime};
+
+#[cfg(target_os = "android")]
+use android_activity::AndroidApp;
 
 const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(10, 16, 29);
 const SURFACE: egui::Color32 = egui::Color32::from_rgb(17, 27, 44);
@@ -11,14 +17,112 @@ const TEXT: egui::Color32 = egui::Color32::from_rgb(242, 246, 250);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(145, 161, 181);
 const ERROR: egui::Color32 = egui::Color32::from_rgb(255, 133, 145);
 
+#[cfg(target_os = "android")]
+static PHOTO_PICKER_SENDER: std::sync::OnceLock<
+    std::sync::Mutex<Option<std::sync::mpsc::Sender<PathBuf>>>,
+> = std::sync::OnceLock::new();
+
 #[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
 struct UserForm {
     full_name: String,
     position: String,
     company: String,
     email: String,
     phone: String,
+    birth_date: String,
     about: String,
+    photo: Option<Vec<u8>>,
+}
+
+pub struct ProfileDatabase {
+    connection: Connection,
+}
+
+impl ProfileDatabase {
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        }
+
+        let connection = Connection::open(path)?;
+        Self::initialize(&connection)?;
+        Ok(Self { connection })
+    }
+
+    fn initialize(connection: &Connection) -> rusqlite::Result<()> {
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS profile (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                full_name TEXT NOT NULL,
+                position TEXT NOT NULL,
+                company TEXT NOT NULL,
+                email TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                birth_date TEXT NOT NULL,
+                about TEXT NOT NULL,
+                photo BLOB
+            );",
+        )?;
+        Ok(())
+    }
+
+    fn load(&self) -> rusqlite::Result<Option<UserForm>> {
+        self.connection
+            .query_row(
+                "SELECT full_name, position, company, email, phone, birth_date, about, photo
+                 FROM profile WHERE id = 1",
+                [],
+                |row| {
+                    Ok(UserForm {
+                        full_name: row.get(0)?,
+                        position: row.get(1)?,
+                        company: row.get(2)?,
+                        email: row.get(3)?,
+                        phone: row.get(4)?,
+                        birth_date: row.get(5)?,
+                        about: row.get(6)?,
+                        photo: row.get(7)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    fn save(&self, form: &UserForm) -> rusqlite::Result<()> {
+        self.connection.execute(
+            "INSERT INTO profile
+                (id, full_name, position, company, email, phone, birth_date, about, photo)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+                full_name = excluded.full_name,
+                position = excluded.position,
+                company = excluded.company,
+                email = excluded.email,
+                phone = excluded.phone,
+                birth_date = excluded.birth_date,
+                about = excluded.about,
+                photo = excluded.photo",
+            params![
+                form.full_name,
+                form.position,
+                form.company,
+                form.email,
+                form.phone,
+                form.birth_date,
+                form.about,
+                form.photo
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn clear(&self) -> rusqlite::Result<()> {
+        self.connection
+            .execute("DELETE FROM profile WHERE id = 1", [])?;
+        Ok(())
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -26,10 +130,22 @@ pub struct UserCardsApp {
     form: UserForm,
     saved: bool,
     error: Option<String>,
+    #[serde(skip)]
+    database: Option<ProfileDatabase>,
+    #[serde(skip)]
+    photo_texture: Option<egui::TextureHandle>,
+    #[serde(skip)]
+    photo_receiver: Option<std::sync::mpsc::Receiver<PathBuf>>,
+    #[cfg(target_os = "android")]
+    #[serde(skip)]
+    android_app: Option<AndroidApp>,
 }
 
 impl UserCardsApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        database: rusqlite::Result<ProfileDatabase>,
+    ) -> Self {
         cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
         let mut style = (*cc.egui_ctx.style_of(egui::Theme::Dark)).clone();
         style.visuals = egui::Visuals::dark();
@@ -49,9 +165,66 @@ impl UserCardsApp {
         style.spacing.interact_size.y = 44.0;
         cc.egui_ctx.set_style_of(egui::Theme::Dark, style);
 
-        cc.storage
+        let mut app: Self = cc
+            .storage
             .and_then(|storage| eframe::get_value(storage, eframe::APP_KEY))
-            .unwrap_or_default()
+            .unwrap_or_default();
+
+        match database {
+            Ok(database) => {
+                match database.load() {
+                    Ok(Some(form)) => {
+                        app.form = form;
+                        app.saved = !app.form.full_name.trim().is_empty();
+                    }
+                    Ok(None) => {}
+                    Err(error) => app.error = Some(format!("Ошибка чтения базы данных: {error}")),
+                }
+                app.database = Some(database);
+            }
+            Err(error) => {
+                app.error = Some(format!("Не удалось открыть базу данных: {error}"));
+            }
+        }
+        app
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn attach_android(
+        &mut self,
+        android_app: AndroidApp,
+        photo_receiver: std::sync::mpsc::Receiver<PathBuf>,
+    ) {
+        self.android_app = Some(android_app);
+        self.photo_receiver = Some(photo_receiver);
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn create_photo_picker_channel() -> std::sync::mpsc::Receiver<PathBuf> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let slot = PHOTO_PICKER_SENDER.get_or_init(|| std::sync::Mutex::new(None));
+        match slot.lock() {
+            Ok(mut slot) => *slot = Some(sender),
+            Err(error) => log::error!("Failed to initialize photo picker channel: {error}"),
+        }
+        receiver
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn send_photo_picker_result(path: PathBuf) {
+        let Some(sender) = PHOTO_PICKER_SENDER.get() else {
+            log::error!("Photo picker returned a photo before its channel was initialized");
+            return;
+        };
+        let Ok(sender) = sender.lock() else {
+            log::error!("Photo picker channel lock was poisoned");
+            return;
+        };
+        if let Some(sender) = sender.as_ref() {
+            if let Err(error) = sender.send(path) {
+                log::error!("Failed to deliver the selected profile photo: {error}");
+            }
+        }
     }
 
     fn show_form(&mut self, ui: &mut egui::Ui) {
@@ -61,6 +234,7 @@ impl UserCardsApp {
             &self.form.company,
             &self.form.email,
             &self.form.phone,
+            &self.form.birth_date,
             &self.form.about,
         ]
         .iter()
@@ -76,14 +250,14 @@ impl UserCardsApp {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
-                    egui::RichText::new(format!("{completed} из 6"))
+                    egui::RichText::new(format!("{completed} из 7"))
                         .size(12.0)
                         .color(MUTED),
                 );
             });
         });
         ui.add(
-            egui::ProgressBar::new(completed as f32 / 6.0)
+            egui::ProgressBar::new(completed as f32 / 7.0)
                 .desired_height(6.0)
                 .fill(ACCENT),
         );
@@ -118,7 +292,19 @@ impl UserCardsApp {
                     &mut self.form.email,
                     "name@example.com",
                 );
-                text_field(ui, "Телефон", &mut self.form.phone, "+7 900 000-00-00");
+                text_field(
+                    ui,
+                    "Телефон",
+                    &mut self.form.phone,
+                    "+код страны и номер, например +1 202 555 0123",
+                );
+                ui.label(
+                    egui::RichText::new("Номер указывайте с кодом любой страны (+...).")
+                        .size(11.0)
+                        .color(MUTED),
+                );
+                ui.add_space(8.0);
+                text_field(ui, "Дата рождения", &mut self.form.birth_date, "ДД.ММ.ГГГГ");
 
                 ui.add_space(8.0);
                 section_title(ui, "НЕСКОЛЬКО СЛОВ О СЕБЕ");
@@ -128,6 +314,17 @@ impl UserCardsApp {
                         .desired_rows(3)
                         .desired_width(ui.available_width()),
                 );
+                ui.add_space(10.0);
+                section_title(ui, "ФОТО ПРОФИЛЯ");
+                ui.horizontal(|ui| {
+                    if ui.button("Выбрать фото").clicked() {
+                        self.pick_profile_photo();
+                    }
+                    if self.form.photo.is_some() && ui.button("Убрать фото").clicked() {
+                        self.form.photo = None;
+                        self.photo_texture = None;
+                    }
+                });
             });
 
         ui.add_space(14.0);
@@ -152,9 +349,19 @@ impl UserCardsApp {
         {
             if let Some(error) = validate_form(&self.form) {
                 self.error = Some(error.to_owned());
+            } else if let Some(database) = &self.database {
+                match database.save(&self.form) {
+                    Ok(()) => {
+                        self.error = None;
+                        self.saved = true;
+                    }
+                    Err(error) => {
+                        self.error = Some(format!("Не удалось сохранить визитку: {error}"));
+                    }
+                }
             } else {
-                self.error = None;
-                self.saved = true;
+                self.error
+                    .get_or_insert_with(|| "База данных недоступна.".to_owned());
             }
         }
         ui.add_space(8.0);
@@ -163,6 +370,18 @@ impl UserCardsApp {
                 .size(11.0)
                 .color(MUTED),
         );
+        ui.add_space(8.0);
+        if ui
+            .add_sized(
+                [button_width, 44.0],
+                egui::Button::new(egui::RichText::new("ОЧИСТИТЬ ФОРМУ").color(ERROR))
+                    .fill(SURFACE)
+                    .corner_radius(egui::CornerRadius::same(13)),
+            )
+            .clicked()
+        {
+            self.clear_profile();
+        }
     }
 
     fn show_preview(&mut self, ui: &mut egui::Ui) {
@@ -188,18 +407,22 @@ impl UserCardsApp {
             .inner_margin(egui::Margin::same(20))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    egui::Frame::new()
-                        .fill(ACCENT)
-                        .corner_radius(egui::CornerRadius::same(24))
-                        .inner_margin(egui::Margin::same(13))
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(initials(&self.form.full_name))
-                                    .size(18.0)
-                                    .strong()
-                                    .color(BACKGROUND),
-                            );
-                        });
+                    if let Some(texture) = &self.photo_texture {
+                        ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(56.0, 56.0)));
+                    } else {
+                        egui::Frame::new()
+                            .fill(ACCENT)
+                            .corner_radius(egui::CornerRadius::same(28))
+                            .inner_margin(egui::Margin::same(16))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(initials(&self.form.full_name))
+                                        .size(18.0)
+                                        .strong()
+                                        .color(BACKGROUND),
+                                );
+                            });
+                    }
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
                         ui.label(
@@ -228,6 +451,10 @@ impl UserCardsApp {
                     ui.label(&self.form.about);
                 }
 
+                if !self.form.birth_date.is_empty() {
+                    ui.add_space(14.0);
+                    contact_line(ui, "ДАТА РОЖДЕНИЯ", &self.form.birth_date);
+                }
                 if !self.form.email.is_empty() || !self.form.phone.is_empty() {
                     ui.add_space(18.0);
                     ui.separator();
@@ -253,11 +480,119 @@ impl UserCardsApp {
         {
             self.saved = false;
         }
+        ui.add_space(8.0);
+        if ui
+            .add_sized(
+                [button_width, 44.0],
+                egui::Button::new(egui::RichText::new("ОЧИСТИТЬ ВИЗИТКУ").color(ERROR))
+                    .fill(SURFACE)
+                    .corner_radius(egui::CornerRadius::same(13)),
+            )
+            .clicked()
+        {
+            self.clear_profile();
+        }
+    }
+
+    fn clear_profile(&mut self) {
+        match &self.database {
+            Some(database) => match database.clear() {
+                Ok(()) => {
+                    self.form = UserForm::default();
+                    self.saved = false;
+                    self.error = None;
+                    self.photo_texture = None;
+                }
+                Err(error) => {
+                    self.error = Some(format!("Не удалось очистить визитку: {error}"));
+                }
+            },
+            None => {
+                self.error
+                    .get_or_insert_with(|| "База данных недоступна.".to_owned());
+            }
+        }
+    }
+
+    fn pick_profile_photo(&mut self) {
+        #[cfg(not(target_os = "android"))]
+        {
+            self.error = Some("Выбор фото доступен в Android-приложении.".to_owned());
+        }
+        #[cfg(target_os = "android")]
+        if let Some(android_app) = self.android_app.clone() {
+            android_app.run_on_java_main_thread(Box::new(move || {
+                let result = (|| {
+                    let vm = unsafe { jni::JavaVM::from_raw(android_app.vm_as_ptr().cast()) }?;
+                    vm.attach_current_thread(|env| {
+                        use jni::objects::{Global, JObject};
+                        let raw_activity = android_app.activity_as_ptr() as jni::sys::jobject;
+                        let activity =
+                            unsafe { env.as_cast_raw::<Global<JObject>>(&raw_activity)? };
+                        env.call_method(activity.as_ref(), "pickProfilePhoto", "()V", &[])?;
+                        Ok::<(), jni::errors::Error>(())
+                    })
+                })();
+                if let Err(error) = result {
+                    log::error!("Failed to launch the profile photo picker: {error}");
+                }
+            }));
+        }
+    }
+
+    fn receive_profile_photo(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = &self.photo_receiver else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(path) => match std::fs::read(path) {
+                Ok(bytes) => {
+                    self.form.photo = Some(bytes);
+                    self.photo_texture = None;
+                    if let Some(database) = &self.database {
+                        if let Err(error) = database.save(&self.form) {
+                            self.error = Some(format!("Не удалось сохранить фото: {error}"));
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                Err(error) => {
+                    self.error = Some(format!("Не удалось прочитать фото: {error}"));
+                }
+            },
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.error = Some("Канал выбора фото был закрыт.".to_owned());
+                self.photo_receiver = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
     }
 }
 
 impl eframe::App for UserCardsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.receive_profile_photo(ui.ctx());
+        if self.photo_texture.is_none() {
+            if let Some(bytes) = &self.form.photo {
+                match image::load_from_memory(bytes) {
+                    Ok(image) => {
+                        let rgba = image.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        let color_image =
+                            egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                        self.photo_texture = Some(ui.ctx().load_texture(
+                            "profile-photo",
+                            color_image,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                    Err(error) => {
+                        self.error = Some(format!("Не удалось загрузить фото профиля: {error}"));
+                        self.form.photo = None;
+                    }
+                }
+            }
+        }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -368,12 +703,60 @@ fn validate_form(form: &UserForm) -> Option<&'static str> {
         }
     }
 
+    let phone = form.phone.trim();
+    if !phone.is_empty() {
+        if !phone.starts_with('+') {
+            return Some("Добавьте международный код страны, начиная с +.");
+        }
+        let Ok(number) = phonenumber::parse(None, phone) else {
+            return Some("Проверьте номер и международный код страны.");
+        };
+        if !phonenumber::is_valid(&number) {
+            return Some("Проверьте номер и международный код страны.");
+        }
+    }
+
+    if !form.birth_date.trim().is_empty() && parse_birth_date(&form.birth_date).is_none() {
+        return Some("Введите дату рождения в формате ДД.ММ.ГГГГ.");
+    }
+
     None
+}
+
+fn parse_birth_date(value: &str) -> Option<Date> {
+    let mut parts = value.trim().split('.');
+    let day = parts.next()?.parse::<u8>().ok()?;
+    let month = parts.next()?.parse::<u8>().ok()?;
+    let year = parts.next()?.parse::<i32>().ok()?;
+    if parts.next().is_some() || year.to_string().len() != 4 {
+        return None;
+    }
+    let month = Month::try_from(month).ok()?;
+    let date = Date::from_calendar_date(year, month, day).ok()?;
+    (date <= OffsetDateTime::now_utc().date()).then_some(date)
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_ayubjonyakubov1_usercards_UserCardsActivity_nativeOnPhotoSelected(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    path: jni::objects::JString,
+) {
+    let path = match env.get_string(&path) {
+        Ok(path) => path.to_string_lossy().into_owned(),
+        Err(error) => {
+            log::error!("Failed to read the selected photo path from Android: {error}");
+            return;
+        }
+    };
+    UserCardsApp::send_photo_picker_result(PathBuf::from(path));
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_form, UserForm};
+    use super::{parse_birth_date, validate_form, ProfileDatabase, UserForm};
+    use rusqlite::Connection;
 
     #[test]
     fn requires_a_name() {
@@ -403,5 +786,66 @@ mod tests {
             validate_form(&form),
             Some("Проверьте адрес электронной почты.")
         );
+    }
+
+    #[test]
+    fn accepts_international_numbers() {
+        for phone in ["+12025550123", "+447911123456", "+998901234567"] {
+            let form = UserForm {
+                full_name: "Анна Иванова".to_owned(),
+                phone: phone.to_owned(),
+                ..UserForm::default()
+            };
+            assert_eq!(validate_form(&form), None, "phone {phone}");
+        }
+    }
+
+    #[test]
+    fn requires_a_country_code_for_phone_numbers() {
+        let form = UserForm {
+            full_name: "Анна Иванова".to_owned(),
+            phone: "901234567".to_owned(),
+            ..UserForm::default()
+        };
+        assert_eq!(
+            validate_form(&form),
+            Some("Добавьте международный код страны, начиная с +.")
+        );
+    }
+
+    #[test]
+    fn validates_optional_birth_dates() {
+        assert!(parse_birth_date("29.02.2000").is_some());
+        assert!(parse_birth_date("29.02.2001").is_none());
+        assert!(parse_birth_date("31.04.2000").is_none());
+        assert!(parse_birth_date("01.01.3000").is_none());
+    }
+
+    #[test]
+    fn saves_loads_and_clears_profile_in_sqlite() {
+        let database = ProfileDatabase {
+            connection: Connection::open_in_memory().expect("open in-memory database"),
+        };
+        ProfileDatabase::initialize(&database.connection).expect("initialize database");
+        let form = UserForm {
+            full_name: "Анна Иванова".to_owned(),
+            phone: "+12025550123".to_owned(),
+            birth_date: "29.02.2000".to_owned(),
+            photo: Some(vec![1, 2, 3]),
+            ..UserForm::default()
+        };
+
+        database.save(&form).expect("save profile");
+        let loaded = database
+            .load()
+            .expect("load profile")
+            .expect("profile exists");
+        assert_eq!(loaded.full_name, form.full_name);
+        assert_eq!(loaded.phone, form.phone);
+        assert_eq!(loaded.birth_date, form.birth_date);
+        assert_eq!(loaded.photo, form.photo);
+
+        database.clear().expect("clear profile");
+        assert!(database.load().expect("load cleared profile").is_none());
     }
 }

@@ -4,14 +4,20 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["android-native-activity", "default_fonts", "glow", "persistence"] }
+eframe = { version = "0.38", default-features = false, features = ["android-game-activity", "default_fonts", "glow", "persistence"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+log = "0.4"
+phonenumber = "0.3"
+rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
+time = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["x11"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-android-activity = { version = "0.6", features = ["native-activity"] }
+android-activity = { version = "0.6", features = ["game-activity"] }
+jni = "0.22"
 
 [[example]]
 name = "android"

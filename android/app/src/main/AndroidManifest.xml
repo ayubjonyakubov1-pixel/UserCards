@@ -6,7 +6,8 @@
         <activity
             android:name="com.ayubjonyakubov1.usercards.UserCardsActivity"
             android:configChanges="orientation|keyboardHidden|screenSize"
-            android:exported="true">
+            android:exported="true"
+            android:theme="@style/Theme.AppCompat.NoActionBar">
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="usercards" />

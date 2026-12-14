@@ -15,8 +15,11 @@ jobs:
         with:
           targets: aarch64-linux-android
       - uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
       - name: Install Android SDK and NDK
         run: |
+          yes | sdkmanager --licenses
           sdkmanager "platforms;android-35" "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - name: Install cargo-apk

@@ -521,22 +521,29 @@ impl UserCardsApp {
         }
         #[cfg(target_os = "android")]
         if let Some(android_app) = self.android_app.clone() {
-            android_app.run_on_java_main_thread(Box::new(move || {
-                let result = (|| {
-                    let vm = unsafe { jni::JavaVM::from_raw(android_app.vm_as_ptr().cast()) }?;
-                    vm.attach_current_thread(|env| {
-                        use jni::objects::{Global, JObject};
-                        let raw_activity = android_app.activity_as_ptr() as jni::sys::jobject;
-                        let activity =
-                            unsafe { env.as_cast_raw::<Global<JObject>>(&raw_activity)? };
-                        env.call_method(activity.as_ref(), "pickProfilePhoto", "()V", &[])?;
-                        Ok::<(), jni::errors::Error>(())
-                    })
-                })();
-                if let Err(error) = result {
-                    log::error!("Failed to launch the profile photo picker: {error}");
-                }
-            }));
+            android_app
+                .clone()
+                .run_on_java_main_thread(Box::new(move || {
+                    let result = (|| {
+                        let vm = unsafe { jni::JavaVM::from_raw(android_app.vm_as_ptr().cast()) };
+                        vm.attach_current_thread(|env| {
+                            use jni::objects::{Global, JObject};
+                            let raw_activity = android_app.activity_as_ptr() as jni::sys::jobject;
+                            let activity =
+                                unsafe { env.as_cast_raw::<Global<JObject>>(&raw_activity)? };
+                            env.call_method(
+                                activity.as_ref(),
+                                jni::jni_str!("pickProfilePhoto"),
+                                jni::jni_sig!(() -> void),
+                                &[],
+                            )?;
+                            Ok::<(), jni::errors::Error>(())
+                        })
+                    })();
+                    if let Err(error) = result {
+                        log::error!("Failed to launch the profile photo picker: {error}");
+                    }
+                }));
         }
     }
 
@@ -739,18 +746,16 @@ fn parse_birth_date(value: &str) -> Option<Date> {
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "system" fn Java_com_ayubjonyakubov1_usercards_UserCardsActivity_nativeOnPhotoSelected(
-    mut env: jni::JNIEnv,
+    mut env: jni::EnvUnowned,
     _class: jni::objects::JClass,
     path: jni::objects::JString,
 ) {
-    let path = match env.get_string(&path) {
-        Ok(path) => path.to_string_lossy().into_owned(),
-        Err(error) => {
-            log::error!("Failed to read the selected photo path from Android: {error}");
-            return;
-        }
-    };
-    UserCardsApp::send_photo_picker_result(PathBuf::from(path));
+    env.with_env(|env| {
+        let path = path.mutf8_chars(env)?.to_str().into_owned();
+        UserCardsApp::send_photo_picker_result(PathBuf::from(path));
+        Ok::<(), jni::errors::Error>(())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>();
 }
 
 #[cfg(test)]

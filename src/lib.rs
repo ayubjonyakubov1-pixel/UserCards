@@ -139,6 +139,23 @@ pub struct UserCardsApp {
     #[cfg(target_os = "android")]
     #[serde(skip)]
     android_app: Option<AndroidApp>,
+    #[cfg(target_os = "android")]
+    #[serde(skip)]
+    android_text_field: Option<FormTextField>,
+    #[cfg(target_os = "android")]
+    #[serde(skip)]
+    android_ime_text: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormTextField {
+    FullName,
+    Position,
+    Company,
+    Email,
+    Phone,
+    BirthDate,
+    About,
 }
 
 impl UserCardsApp {
@@ -228,6 +245,8 @@ impl UserCardsApp {
     }
 
     fn show_form(&mut self, ui: &mut egui::Ui) {
+        let mut focused_text_field = None;
+        let mut focused_text_changed = false;
         let completed = [
             &self.form.full_name,
             &self.form.position,
@@ -270,33 +289,64 @@ impl UserCardsApp {
             .inner_margin(egui::Margin::same(18))
             .show(ui, |ui| {
                 section_title(ui, "ОСНОВНОЕ");
-                text_field(
+                let response = text_field(
                     ui,
                     "Имя и фамилия *",
                     &mut self.form.full_name,
                     "Например, Анна Иванова",
                 );
-                text_field(
+                track_text_field(
+                    response,
+                    FormTextField::FullName,
+                    &mut focused_text_field,
+                    &mut focused_text_changed,
+                );
+                let response = text_field(
                     ui,
                     "Должность",
                     &mut self.form.position,
                     "Например, дизайнер",
                 );
-                text_field(ui, "Компания", &mut self.form.company, "Название компании");
+                track_text_field(
+                    response,
+                    FormTextField::Position,
+                    &mut focused_text_field,
+                    &mut focused_text_changed,
+                );
+                let response =
+                    text_field(ui, "Компания", &mut self.form.company, "Название компании");
+                track_text_field(
+                    response,
+                    FormTextField::Company,
+                    &mut focused_text_field,
+                    &mut focused_text_changed,
+                );
 
                 ui.add_space(8.0);
                 section_title(ui, "КОНТАКТЫ");
-                text_field(
+                let response = text_field(
                     ui,
                     "Электронная почта",
                     &mut self.form.email,
                     "name@example.com",
                 );
-                text_field(
+                track_text_field(
+                    response,
+                    FormTextField::Email,
+                    &mut focused_text_field,
+                    &mut focused_text_changed,
+                );
+                let response = text_field(
                     ui,
                     "Телефон",
                     &mut self.form.phone,
                     "+код страны и номер, например +1 202 555 0123",
+                );
+                track_text_field(
+                    response,
+                    FormTextField::Phone,
+                    &mut focused_text_field,
+                    &mut focused_text_changed,
                 );
                 ui.label(
                     egui::RichText::new("Номер указывайте с кодом любой страны (+...).")
@@ -304,15 +354,28 @@ impl UserCardsApp {
                         .color(MUTED),
                 );
                 ui.add_space(8.0);
-                text_field(ui, "Дата рождения", &mut self.form.birth_date, "ДД.ММ.ГГГГ");
+                let response =
+                    text_field(ui, "Дата рождения", &mut self.form.birth_date, "ДД.ММ.ГГГГ");
+                track_text_field(
+                    response,
+                    FormTextField::BirthDate,
+                    &mut focused_text_field,
+                    &mut focused_text_changed,
+                );
 
                 ui.add_space(8.0);
                 section_title(ui, "НЕСКОЛЬКО СЛОВ О СЕБЕ");
-                ui.add(
+                let response = ui.add(
                     egui::TextEdit::multiline(&mut self.form.about)
                         .hint_text("Чем вы занимаетесь и чем можете быть полезны?")
                         .desired_rows(3)
                         .desired_width(ui.available_width()),
+                );
+                track_text_field(
+                    response,
+                    FormTextField::About,
+                    &mut focused_text_field,
+                    &mut focused_text_changed,
                 );
                 ui.add_space(10.0);
                 section_title(ui, "ФОТО ПРОФИЛЯ");
@@ -382,6 +445,7 @@ impl UserCardsApp {
         {
             self.clear_profile();
         }
+        self.sync_android_text_field(focused_text_field, focused_text_changed);
     }
 
     fn show_preview(&mut self, ui: &mut egui::Ui) {
@@ -574,10 +638,85 @@ impl UserCardsApp {
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
     }
+
+    #[cfg(target_os = "android")]
+    fn sync_android_ime_text(&mut self, ctx: &egui::Context) {
+        let (Some(field), Some(android_app)) = (self.android_text_field, self.android_app.clone())
+        else {
+            return;
+        };
+
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        let state = android_app.text_input_state();
+        if self.android_ime_text.as_deref() != Some(state.text.as_str()) {
+            self.set_form_text(field, state.text.clone());
+            self.android_ime_text = Some(state.text);
+            self.saved = false;
+            self.error = None;
+        }
+    }
+
+    fn sync_android_text_field(&mut self, field: Option<FormTextField>, changed: bool) {
+        #[cfg(target_os = "android")]
+        {
+            self.android_text_field = field;
+            let Some(field) = field else {
+                self.android_ime_text = None;
+                return;
+            };
+            let text = self.form_text(field).to_owned();
+            if changed || self.android_ime_text.as_deref() != Some(text.as_str()) {
+                if let Some(android_app) = &self.android_app {
+                    use android_activity::input::{TextInputState, TextSpan};
+
+                    let cursor = text.len();
+                    android_app.set_text_input_state(TextInputState {
+                        text: text.clone(),
+                        selection: TextSpan {
+                            start: cursor,
+                            end: cursor,
+                        },
+                        compose_region: None,
+                    });
+                }
+                self.android_ime_text = Some(text);
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = (field, changed);
+    }
+
+    #[cfg(target_os = "android")]
+    fn form_text(&self, field: FormTextField) -> &str {
+        match field {
+            FormTextField::FullName => &self.form.full_name,
+            FormTextField::Position => &self.form.position,
+            FormTextField::Company => &self.form.company,
+            FormTextField::Email => &self.form.email,
+            FormTextField::Phone => &self.form.phone,
+            FormTextField::BirthDate => &self.form.birth_date,
+            FormTextField::About => &self.form.about,
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn set_form_text(&mut self, field: FormTextField, text: String) {
+        match field {
+            FormTextField::FullName => self.form.full_name = text,
+            FormTextField::Position => self.form.position = text,
+            FormTextField::Company => self.form.company = text,
+            FormTextField::Email => self.form.email = text,
+            FormTextField::Phone => self.form.phone = text,
+            FormTextField::BirthDate => self.form.birth_date = text,
+            FormTextField::About => self.form.about = text,
+        }
+    }
 }
 
 impl eframe::App for UserCardsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "android")]
+        self.sync_android_ime_text(ui.ctx());
         self.receive_profile_photo(ui.ctx());
         if self.photo_texture.is_none() {
             if let Some(bytes) = &self.form.photo {
@@ -636,6 +775,7 @@ impl eframe::App for UserCardsApp {
                         ui.add_space(26.0);
 
                         if self.saved {
+                            self.sync_android_text_field(None, false);
                             self.show_preview(ui);
                         } else {
                             ui.label(
@@ -668,15 +808,28 @@ fn section_title(ui: &mut egui::Ui, title: &str) {
     ui.add_space(3.0);
 }
 
-fn text_field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
+fn text_field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) -> egui::Response {
     ui.label(egui::RichText::new(label).size(12.0).color(MUTED));
-    ui.add(
+    let response = ui.add(
         egui::TextEdit::singleline(value)
             .hint_text(hint)
             .font(egui::FontId::proportional(15.0))
             .desired_width(ui.available_width()),
     );
     ui.add_space(7.0);
+    response
+}
+
+fn track_text_field(
+    response: egui::Response,
+    field: FormTextField,
+    focused_field: &mut Option<FormTextField>,
+    changed: &mut bool,
+) {
+    if response.has_focus() {
+        *focused_field = Some(field);
+        *changed = response.changed();
+    }
 }
 
 fn contact_line(ui: &mut egui::Ui, label: &str, value: &str) {

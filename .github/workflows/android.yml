@@ -25,7 +25,7 @@ jobs:
       - name: Run tests
         run: cargo test --locked
       - name: Build APK
-        run: cargo apk build --release --example android
+        run: cargo apk build --example android
       - name: Verify APK
         run: test -n "$(find target -type f -name '*.apk' -print -quit)"
       - uses: actions/upload-artifact@v4

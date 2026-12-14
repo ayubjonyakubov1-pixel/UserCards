@@ -1,0 +1,31 @@
+[package]
+name = "usercards"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["android-native-activity", "default_fonts", "glow", "persistence"] }
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["x11"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+
+[[example]]
+name = "android"
+path = "examples/android.rs"
+crate-type = ["cdylib"]
+
+[package.metadata.android]
+package = "com.ayubjonyakubov1.usercards"
+apk_name = "UserCards"
+build_targets = ["aarch64-linux-android"]
+
+[package.metadata.android.application]
+label = "UserCards"
+
+[package.metadata.android.sdk]
+min_sdk_version = 23
+target_sdk_version = 35
